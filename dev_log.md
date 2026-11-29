@@ -12,3 +12,6 @@ Challenge of the day: understanding *MaybeUninit* and *unsafe* keyword
 Slow and steady wins the race. Only worked on the state rewind logic today, understanding **rewind_and_query** function declaration was harder than the logic. 
 
 Learned about **traits** and **generic parameter bounds**.
+
+# 29/11/2026
+Not much time today, worked on math.rs. Understanding the math of the circle intersection was the hard path.
