@@ -3,6 +3,7 @@
 use glam::Vec2;
 use netcode_core::Timestamped;
 use serde::{Deserialize, Serialize};
+use netcode_core::is_sequence_newer;
 
 // ── Client → Server ───────────────────────────────────────────────────────────
 
@@ -18,8 +19,8 @@ pub struct InputPacket {
 
 impl InputPacket {
     #[inline]
-    pub fn is_newer_than(&self, _other: &Self) -> bool {
-        todo!("Delegate to netcode_core::is_sequence_newer")
+    pub fn is_newer_than(&self, other: &Self) -> bool {
+        is_sequence_newer(self.sequence, other.sequence)
     }
 }
 
@@ -45,12 +46,15 @@ pub struct StateSnapshot {
 
 impl Timestamped for StateSnapshot {
     fn timestamp_ms(&self) -> u64 {
-        todo!("Return self.timestamp_ms")
+        self.timestamp_ms
     }
 }
 
 impl StateSnapshot {
-    pub fn find_entity(&self, _id: u32) -> Option<&EntityState> {
-        todo!("Binary search entities by id and return matching EntityState reference")
+    pub fn find_entity(&self, id: u32) -> Option<&EntityState> {
+        match self.entities.binary_search_by_key(&id, |entity_state| entity_state.id){
+            Ok(index) => self.entities.get(index),
+            Err(_) => None,
+        }
     }
 }

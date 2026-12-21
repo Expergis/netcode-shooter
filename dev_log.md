@@ -15,3 +15,10 @@ Learned about **traits** and **generic parameter bounds**.
 
 # 29/11/2026
 Not much time today, worked on math.rs. Understanding the math of the circle intersection was the hard path.
+
+# 21/12/2026
+Uni projects done, finally can work on this again.
+
+Finished *protocol.rs* today. Most of it was small, just calling functions I made earlier.
+
+Still need to think about: the shooter's own entity is in the snapshot, so the ray can hit the shooter at t = 0, and the ray length coming from the ticker needs to be the actual max range instead of a unit vector.
