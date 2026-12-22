@@ -1,7 +1,5 @@
 //! Generic lag-compensation time-rewind engine skeleton.
 
-use core::time;
-
 use crate::ring_buffer::RingBuffer;
 
 /// Trait for snapshot types that store a timestamp in milliseconds.
@@ -82,9 +80,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
-    fn test_rewind_skeleton() {
+    fn test_rewind_empty_buffer_returns_none() {
         let buf: RingBuffer<DummySnapshot, 4> = RingBuffer::new();
-        let _ = TimeRewindEngine::rewind_and_query(&buf, 100, 1000, |b, _, _| b.ts, |_| Some(()));
+        let result = TimeRewindEngine::rewind_and_query(&buf, 100, 1000, |b, _, _| b.ts, |_| Some(()));
+        assert_eq!(result, None);
     }
 }

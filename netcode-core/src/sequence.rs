@@ -13,7 +13,7 @@ pub fn is_sequence_newer(_sequence_a: u32, _sequence_b: u32) -> bool {
 #[inline]
 pub fn sequence_less_than_or_equal(_sequence_a: u32, _sequence_b: u32) -> bool {
     let result = _sequence_b.wrapping_sub(_sequence_a);
-    return result != 0 && result < (1 << 31)
+    return result < (1 << 31)
 }
 
 #[cfg(test)]
