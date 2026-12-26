@@ -41,6 +41,9 @@ pub struct StateSnapshot {
     pub tick: u64,
     pub timestamp_ms: u64,
     pub last_processed_seq: u32,
+    /// Entity ID assigned to the recipient of this snapshot.
+    /// Stored/ring-buffer copies use 0.
+    pub assigned_id: u32,
     pub entities: Vec<EntityState>,
 }
 

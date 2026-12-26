@@ -33,3 +33,17 @@ Worked on `game-server/src/ticker.rs` today, the big one. Implemented the `Clien
 Challenge of the day: fighting the borrow checker in `tick_once` and understanding why we can't mutate health while iterating over clients and reading the ring buffer at the same time.
 
 Still need to think about: snapshot is recorded after hit registration, so on loopback the shot timestamp might be newer than the newest snapshot and rewind returns `None` (shots miss). Also the arena size and spawn position need to match the client later.
+
+# 26/12/2026
+
+Need to pickup the pace, lets get this working before the end of the year.
+
+Finished the client side today. Started with `prediction.rs`: increment the sequence, build the `InputPacket` with a Unix millisecond timestamp, integrate movement locally right away, and keep an `InputRecord` history. `reconcile` purges acknowledged inputs with `sequence_less_than_or_equal`, resets to the server's authoritative position, then replays the remaining unacknowledged inputs.
+
+Hit a protocol gap while doing reconciliation: the snapshot didn't tell the client which entity it controlled, so `local_id` would stay `None` forever. Added `assigned_id: u32` to `StateSnapshot`, fill it per-client when broadcasting from the server (`0` for ring-buffer copies), and the client learns its ID from the first snapshot. Also a good reminder that changing a bincode struct changes the wire format.
+
+Then implemented `interpolation.rs` and `main.rs`. The interpolation buffer keeps the last 32 snapshots, drops duplicate/out-of-order packets, renders 100 ms in the past, finds the bracketing snapshots and LERPs positions. `main.rs` now samples WASD + mouse aim, sends inputs, drains snapshots non-blocking, reconciles and draws local player green / remote players red. Also switched the client to an ephemeral port so two clients can run on one machine.
+
+Challenge of the day: keeping client/server constants and coordinate systems in sync (screen Y goes down, world Y goes up) and fixing the local entity ID protocol gap.
+
+Next: actually run server + clients together and test shooting/interpolation, and deal with the loopback shot timestamp/rewind issue from the ticker.

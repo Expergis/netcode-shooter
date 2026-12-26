@@ -175,15 +175,18 @@ impl ServerTicker {
             tick: self.tick,
             timestamp_ms: now_ms,
             last_processed_seq: 0,
+            assigned_id: 0,
             entities,
         };
         self.ring_buffer.push(snapshot.clone());
 
         // Broadcast snapshot to every connected client
-        for (addr, (_id, entry)) in &self.clients {
+        for (addr, (id, entry)) in &self.clients {
             let mut per_client = snapshot.clone();
-            // Each client reconciles with its own last processed input sequence.
+            // Each client reconciles with its own last processed input sequence
+            // and learns which entity it controls.
             per_client.last_processed_seq = entry.last_seq;
+            per_client.assigned_id = *id;
 
             match bincode::serialize(&per_client) {
                 Ok(encoded) => {
