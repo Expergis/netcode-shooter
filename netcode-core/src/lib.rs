@@ -8,7 +8,7 @@
 //! - [`TimeRewindEngine`]: Generic lag-compensation engine that interpolates historical snapshots to arbitrary client-stamped timestamps and runs spatial/game queries.
 //! - [`sequence`]: Network sequence wrap-around and freshness checking algorithms.
 //! - [`ticker`]: High-precision server game loop timing utilities.
-//! - [`transport`]: Transport-agnostic datagram trait decoupling simulation logic from I/O (UDP, QUIC/quiche, or in-memory testing).
+//! - [`transport`]: Transport-agnostic channel trait decoupling simulation logic from I/O (WebSocket, WebTransport, UDP, or in-memory testing).
 
 pub mod rewind;
 pub mod ring_buffer;
@@ -20,4 +20,4 @@ pub use rewind::{TimeRewindEngine, Timestamped};
 pub use ring_buffer::RingBuffer;
 pub use sequence::{is_sequence_newer, sequence_less_than_or_equal};
 pub use ticker::TickRate;
-pub use transport::DatagramTransport;
+pub use transport::{DatagramTransport, LinkStats, Reliability, SendError, TransportChannel};
