@@ -84,6 +84,17 @@ impl<T, const N: usize> RingBuffer<T, N> {
         }
     }
 
+    /// Returns a mutable reference to the newest entry.
+    pub fn newest_mut(&mut self) -> Option<&mut T> {
+        if self.is_empty() {
+            None
+        } else {
+            let idx = self.physical(self.len - 1);
+            // SAFETY: len > 0, so the newest logical slot is initialized.
+            Some(unsafe { self.storage[idx].assume_init_mut() })
+        }
+    }
+
     /// Returns reference to the oldest entry.
     pub fn oldest(&self) -> Option<&T> {
         if self.is_empty() {
@@ -161,5 +172,28 @@ mod tests {
 
         let collected: Vec<u32> = buf.iter().copied().collect();
         assert_eq!(collected, vec![2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn test_ring_buffer_newest_mut() {
+        let mut buf: RingBuffer<u32, 4> = RingBuffer::new();
+        assert_eq!(buf.newest_mut(), None);
+
+        buf.push(1);
+        buf.push(2);
+        *buf.newest_mut().unwrap() = 20;
+        assert_eq!(buf.get(0), Some(&1));
+        assert_eq!(buf.get(1), Some(&20));
+
+        // Also works after physical wrap-around.
+        buf.push(3);
+        buf.push(4);
+        buf.push(5); // overwrites 1
+        *buf.newest_mut().unwrap() = 50;
+        assert_eq!(buf.oldest(), Some(&20));
+        assert_eq!(buf.newest(), Some(&50));
+
+        let collected: Vec<u32> = buf.iter().copied().collect();
+        assert_eq!(collected, vec![20, 3, 4, 50]);
     }
 }

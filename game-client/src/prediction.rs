@@ -118,3 +118,282 @@ impl Default for PredictionEngine {
         Self::new()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game_common::EntityState;
+
+    fn entity(id: u32, position: Vec2) -> EntityState {
+        EntityState {
+            id,
+            position,
+            rotation: 0.0,
+            health: 100,
+        }
+    }
+
+    fn snapshot(
+        assigned_id: u32,
+        last_processed_seq: u32,
+        entities: Vec<EntityState>,
+    ) -> StateSnapshot {
+        StateSnapshot {
+            tick: 1,
+            timestamp_ms: 1_000,
+            last_processed_seq,
+            assigned_id,
+            entities,
+        }
+    }
+
+    fn approx(a: f32, b: f32) {
+        assert!((a - b).abs() <= 1e-5, "expected {a} to approximately equal {b}");
+    }
+
+    fn assert_vec_approx(actual: Vec2, expected: Vec2) {
+        approx(actual.x, expected.x);
+        approx(actual.y, expected.y);
+    }
+
+    #[test]
+    fn apply_input_increments_sequence_and_builds_packet() {
+        let mut engine = PredictionEngine::new();
+
+        let before = unix_time_ms();
+        let packet = engine.apply_input(Vec2::new(1.0, 0.0), true, 0.5, 0.1);
+        let after = unix_time_ms();
+
+        assert_eq!(packet.sequence, 1);
+        assert!(packet.timestamp_ms >= before && packet.timestamp_ms <= after);
+        assert_eq!(packet.movement, Vec2::new(1.0, 0.0));
+        assert!(packet.fire);
+        assert_eq!(packet.aim_angle, 0.5);
+
+        // 5.0 units/sec * 0.1 sec = 0.5 units.
+        assert_vec_approx(engine.predicted_position, Vec2::new(0.5, 0.0));
+
+        assert_eq!(engine.history.len(), 1);
+        let record = engine.history.front().unwrap();
+        assert_eq!(record.packet.sequence, 1);
+        assert_eq!(record.dt, 0.1);
+
+        let second = engine.apply_input(Vec2::new(0.0, 1.0), false, -0.25, 0.2);
+        assert_eq!(second.sequence, 2);
+        assert_vec_approx(engine.predicted_position, Vec2::new(0.5, 1.0));
+        assert_eq!(engine.history.len(), 2);
+    }
+
+    #[test]
+    fn apply_input_clamps_movement_to_unit_length() {
+        let mut engine = PredictionEngine::new();
+        let dt = 0.1;
+        let packet = engine.apply_input(Vec2::new(1.0, 1.0), false, 0.0, dt);
+
+        let expected_dir = Vec2::new(1.0, 1.0).normalize();
+        approx(packet.movement.length(), 1.0);
+        assert_vec_approx(packet.movement, expected_dir);
+
+        let expected = expected_dir * PLAYER_SPEED * dt;
+        assert_vec_approx(engine.predicted_position, expected);
+
+        // Diagonal movement must not be faster than straight movement.
+        let mut straight_engine = PredictionEngine::new();
+        straight_engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, dt);
+        approx(engine.predicted_position.length(), straight_engine.predicted_position.length());
+
+        let mut fast_engine = PredictionEngine::new();
+        let fast_packet = fast_engine.apply_input(Vec2::new(100.0, 0.0), false, 0.0, dt);
+        assert_eq!(fast_packet.movement, Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn apply_input_sanitizes_non_finite_movement() {
+        let mut engine = PredictionEngine::new();
+
+        let nan_packet = engine.apply_input(Vec2::new(f32::NAN, 0.0), false, 0.0, 0.1);
+        assert_eq!(nan_packet.movement, Vec2::ZERO);
+        assert_vec_approx(engine.predicted_position, Vec2::new(0.0, 0.0));
+
+        let inf_packet = engine.apply_input(Vec2::new(f32::INFINITY, 1.0), false, 0.0, 0.1);
+        assert_eq!(inf_packet.movement, Vec2::ZERO);
+        assert_vec_approx(engine.predicted_position, Vec2::new(0.0, 0.0));
+    }
+
+    #[test]
+    fn apply_input_clamps_position_to_arena_bounds() {
+        let mut engine = PredictionEngine::new();
+
+        // Big dt pushes far past the positive boundary.
+        engine.apply_input(Vec2::new(1.0, 1.0), false, 0.0, 10.0);
+        assert_vec_approx(
+            engine.predicted_position,
+            Vec2::splat(ARENA_HALF_SIZE),
+        );
+
+        // Move back across to the negative boundary.
+        engine.apply_input(Vec2::new(-1.0, -1.0), false, 0.0, 100.0);
+        assert_vec_approx(
+            engine.predicted_position,
+            Vec2::splat(-ARENA_HALF_SIZE),
+        );
+    }
+
+    #[test]
+    fn apply_input_sequence_wraps_around_u32() {
+        let mut engine = PredictionEngine::new();
+        engine.sequence = u32::MAX;
+
+        let packet = engine.apply_input(Vec2::ZERO, false, 0.0, 0.1);
+        assert_eq!(packet.sequence, 0);
+        assert_eq!(engine.history.front().unwrap().packet.sequence, 0);
+    }
+
+    #[test]
+    fn reconcile_learns_local_id_from_assigned_id() {
+        let mut engine = PredictionEngine::new();
+        assert_eq!(engine.local_id, None);
+
+        // Zero assigned_id (e.g. ring-buffer-style snapshot) is ignored.
+        engine.reconcile(&snapshot(0, 0, vec![entity(1, Vec2::new(1.0, 1.0))]));
+        assert_eq!(engine.local_id, None);
+        assert_vec_approx(engine.predicted_position, Vec2::ZERO);
+
+        let snap = snapshot(7, 0, vec![entity(7, Vec2::new(3.0, 4.0))]);
+        engine.reconcile(&snap);
+        assert_eq!(engine.local_id, Some(7));
+        assert_vec_approx(engine.predicted_position, Vec2::new(3.0, 4.0));
+    }
+
+    #[test]
+    fn reconcile_early_returns_when_entity_is_missing() {
+        let mut engine = PredictionEngine::new();
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1);
+        let predicted_before = engine.predicted_position;
+
+        // Local ID known, but snapshot has only another entity.
+        engine.local_id = Some(1);
+        engine.reconcile(&snapshot(1, 1, vec![entity(2, Vec2::new(9.0, 9.0))]));
+
+        assert_eq!(engine.local_id, Some(1));
+        assert_vec_approx(engine.predicted_position, predicted_before);
+        assert_eq!(engine.history.len(), 1);
+
+        // Unknown local ID and no assigned ID: nothing happens.
+        let mut unknown = PredictionEngine::new();
+        unknown.reconcile(&snapshot(0, 1, vec![entity(2, Vec2::new(9.0, 9.0))]));
+        assert_eq!(unknown.local_id, None);
+        assert_vec_approx(unknown.predicted_position, Vec2::ZERO);
+    }
+
+    #[test]
+    fn reconcile_purges_acknowledged_inputs_and_replays_pending() {
+        let mut engine = PredictionEngine::new();
+
+        // seq 1: +x for 0.1s, seq 2: +y for 0.1s, seq 3: +x for 0.2s
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1);
+        engine.apply_input(Vec2::new(0.0, 1.0), false, 0.0, 0.1);
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.2);
+
+        // Server processed seq 1 and 2, authoritative position is (5, 0).
+        let snap = snapshot(1, 2, vec![entity(1, Vec2::new(5.0, 0.0))]);
+        engine.reconcile(&snap);
+
+        assert_eq!(engine.local_id, Some(1));
+        assert_eq!(engine.history.len(), 1);
+        assert_eq!(engine.history.front().unwrap().packet.sequence, 3);
+
+        // Reset to (5, 0), then replay seq 3: +x 5.0 * 0.2 = +1.0.
+        assert_vec_approx(engine.predicted_position, Vec2::new(6.0, 0.0));
+    }
+
+    #[test]
+    fn reconcile_purges_all_inputs_when_all_acknowledged() {
+        let mut engine = PredictionEngine::new();
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1);
+        engine.apply_input(Vec2::new(0.0, 1.0), false, 0.0, 0.1);
+
+        let snap = snapshot(1, 2, vec![entity(1, Vec2::new(2.0, 2.0))]);
+        engine.reconcile(&snap);
+
+        assert!(engine.history.is_empty());
+        assert_vec_approx(engine.predicted_position, Vec2::new(2.0, 2.0));
+    }
+
+    #[test]
+    fn reconcile_replays_everything_when_nothing_acknowledged() {
+        let mut engine = PredictionEngine::new();
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1);
+        engine.apply_input(Vec2::new(0.0, 1.0), false, 0.0, 0.1);
+
+        // last_processed_seq = 0 acknowledges none of seq 1..=2.
+        let snap = snapshot(1, 0, vec![entity(1, Vec2::new(1.0, 1.0))]);
+        engine.reconcile(&snap);
+
+        assert_eq!(engine.history.len(), 2);
+        assert_vec_approx(engine.predicted_position, Vec2::new(1.5, 1.5));
+    }
+
+    #[test]
+    fn reconcile_handles_sequence_wraparound() {
+        let mut engine = PredictionEngine::new();
+        engine.sequence = u32::MAX - 1;
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1); // seq MAX
+        engine.apply_input(Vec2::new(0.0, 1.0), false, 0.0, 0.1); // seq 0
+
+        assert_eq!(engine.history.len(), 2);
+        assert_eq!(engine.history.front().unwrap().packet.sequence, u32::MAX);
+
+        // Acking seq = 0 in wrapping order acknowledges both MAX and 0.
+        let snap = snapshot(1, 0, vec![entity(1, Vec2::new(2.0, 2.0))]);
+        engine.reconcile(&snap);
+        assert!(engine.history.is_empty());
+        assert_vec_approx(engine.predicted_position, Vec2::new(2.0, 2.0));
+
+        // Now verify MAX ack purges MAX but leaves wrapped seq 0 pending.
+        let mut engine = PredictionEngine::new();
+        engine.sequence = u32::MAX - 1;
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1); // seq MAX
+        engine.apply_input(Vec2::new(0.0, 1.0), false, 0.0, 0.1); // seq 0
+
+        let snap = snapshot(1, u32::MAX, vec![entity(1, Vec2::new(2.0, 2.0))]);
+        engine.reconcile(&snap);
+        assert_eq!(engine.history.len(), 1);
+        assert_eq!(engine.history.front().unwrap().packet.sequence, 0);
+        // Replay seq 0: (2,2) + (0, 0.5) = (2, 2.5).
+        assert_vec_approx(engine.predicted_position, Vec2::new(2.0, 2.5));
+    }
+
+    #[test]
+    fn reconcile_clamps_each_replayed_step_to_arena_bounds() {
+        let mut engine = PredictionEngine::new();
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1); // +0.5 on replay
+
+        // Start near the right wall; replaying +0.5 must clamp to 10.
+        let snap = snapshot(1, 0, vec![entity(1, Vec2::new(9.8, 0.0))]);
+        engine.reconcile(&snap);
+        assert_vec_approx(engine.predicted_position, Vec2::new(ARENA_HALF_SIZE, 0.0));
+    }
+
+    #[test]
+    fn reconcile_keeps_existing_local_id_when_assigned_id_is_zero() {
+        let mut engine = PredictionEngine::new();
+        engine.local_id = Some(3);
+        engine.apply_input(Vec2::new(1.0, 0.0), false, 0.0, 0.1);
+
+        let snap = snapshot(0, 1, vec![entity(3, Vec2::new(4.0, 5.0))]);
+        engine.reconcile(&snap);
+
+        assert_eq!(engine.local_id, Some(3));
+        assert!(engine.history.is_empty());
+        assert_vec_approx(engine.predicted_position, Vec2::new(4.0, 5.0));
+    }
+
+    #[test]
+    fn default_engine_starts_empty_and_at_origin() {
+        let engine = PredictionEngine::default();
+        assert_eq!(engine.local_id, None);
+        assert_vec_approx(engine.predicted_position, Vec2::ZERO);
+        assert!(engine.history.is_empty());
+    }
+}
