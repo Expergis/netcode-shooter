@@ -19,5 +19,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run workspace tests
         run: cargo test --workspace
-      - name: Check WASM client build
-        run: cargo check -p game-client --target wasm32-unknown-unknown
+      - name: Build static WASM bundle
+        run: ./scripts/build-web.sh
+      - name: Verify WASM imports against JS bundle
+        run: node scripts/check-web-imports.mjs dist/game-client.wasm
