@@ -42,11 +42,15 @@ netcode-shooter/
 │   ├── index.html / styles.css      ← metadata, OG image, links, canvas
 │   ├── favicon.svg / robots.txt / sitemap.xml / og-image.png
 │   ├── assets/FiraCode.ttf
+│   ├── web/
+│   │   ├── mq_js_bundle.js          ← vendored macroquad 0.4.16/miniquad loader
+│   │   └── netcode_js_plugin.js     ← WS, clipboard, URL and link JS plugin
 │   └── src/
 │       ├── main.rs                  ← arena rendering, HUD, controls, touch
 │       ├── net.rs                   ← WASM WebSocket + native dev transport
 │       ├── prediction.rs            ← local prediction/reconciliation
 │       └── interpolation.rs         ← 100 ms remote snapshot interpolation
+├── scripts/build-web.sh             ← cargo WASM build + wasm-opt + dist staging
 └── .github/workflows/
     ├── ci.yml                       ← workspace tests + wasm check
     ├── server-image.yml             ← build/push ARM64 GHCR image
@@ -73,10 +77,15 @@ Native client environment overrides:
 
 ```bash
 rustup target add wasm32-unknown-unknown
-cargo install trunk --locked
-cd game-client
-trunk build --release --public-url /   # output in game-client/dist
+./scripts/build-web.sh                 # output in dist/ (wasm-opt optional locally)
+python3 -m http.server 8080 --directory dist
 ```
+
+The client boots through miniquad's `mq_js_bundle.js` (`load("game-client.wasm")`)
+rather than wasm-bindgen/Trunk. Browser APIs (binary WebSocket, clipboard, page
+URL and external links) are provided by `game-client/web/netcode_js_plugin.js`
+via raw `env` imports; the bundled `mq_js_bundle.js` is vendored from macroquad
+0.4.16 with the unused `quad_net` plugin's strict-mode assignment fixed.
 
 The client derives the WebSocket URL from the page: `wss://<host>/ws` on HTTPS
 and `ws://localhost:8128/ws` on local HTTP development. `?room=<id>` joins an
@@ -181,13 +190,14 @@ interface/network only. Example reverse-proxy headers for WebSocket:
 
 ### Static WASM client
 
-`.github/workflows/web-deploy.yml` builds the bundle with Trunk in GitHub
-Actions, collects it into `dist/` (index.html, JS, `.wasm`, assets, favicon,
-robots.txt, OG image, sitemap), uploads it as an artifact, and — when the
-`DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (and optional `DEPLOY_PORT`)
-secrets are configured — rsyncs it to `/var/www/game/releases/<sha>` and swaps
-the `/var/www/game/current` symlink atomically (`mv -Tf`). It retains the 10
-most recent releases.
+`.github/workflows/web-deploy.yml` runs `scripts/build-web.sh` in GitHub
+Actions (plain `cargo build --target wasm32-unknown-unknown --release`, then
+Binaryen `version_131` `wasm-opt`), collects `dist/` (index.html, JS bundle,
+plugin, `.wasm`, assets, favicon, robots.txt, OG image, sitemap), uploads it as
+an artifact, and — when the `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (and
+optional `DEPLOY_PORT`) secrets are configured — rsyncs it to
+`/var/www/game/releases/<sha>` and swaps the `/var/www/game/current` symlink
+atomically (`mv -Tf`). It retains the 10 most recent releases.
 
 ## Tests
 
