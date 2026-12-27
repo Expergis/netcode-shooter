@@ -15,7 +15,7 @@ const ARENA_HALF_SIZE: f32 = 10.0; // must match server ARENA_HALF_SIZE
 fn unix_time_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
-        js_sys::Date::now() as u64
+        (macroquad::miniquad::date::now() * 1000.0).round() as u64
     }
     #[cfg(not(target_arch = "wasm32"))]
     {

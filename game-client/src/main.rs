@@ -51,7 +51,7 @@ const FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_
 fn unix_time_ms() -> u64 {
     #[cfg(target_arch = "wasm32")]
     {
-        js_sys::Date::now() as u64
+        (macroquad::miniquad::date::now() * 1000.0).round() as u64
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -1488,9 +1488,6 @@ fn window_config() -> Conf {
 
 #[macroquad::main(window_config)]
 async fn main() {
-    #[cfg(target_arch = "wasm32")]
-    console_error_panic_hook::set_once();
-
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = tracing_subscriber::fmt()

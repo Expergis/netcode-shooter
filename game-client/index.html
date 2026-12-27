@@ -31,19 +31,7 @@
     />
     <meta name="twitter:image" content="https://game.expergis.com/og-image.png" />
 
-    <link data-trunk rel="css" href="styles.css" />
-    <link data-trunk rel="copy-file" href="favicon.svg" />
-    <link data-trunk rel="copy-file" href="robots.txt" />
-    <link data-trunk rel="copy-file" href="og-image.png" />
-    <link data-trunk rel="copy-file" href="sitemap.xml" />
-    <link
-      data-trunk
-      rel="rust"
-      href="Cargo.toml"
-      data-bin="game-client"
-      data-wasm-opt="z"
-      data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-mutable-globals --enable-sign-ext --enable-reference-types --enable-multivalue"
-    />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <canvas id="glcanvas" tabindex="0" aria-label="Netcode Shooter arena"></canvas>
@@ -60,5 +48,10 @@
     <noscript>
       <div class="noscript">Netcode Shooter requires JavaScript and WebAssembly.</div>
     </noscript>
+    <script src="mq_js_bundle.js"></script>
+    <script src="netcode_js_plugin.js"></script>
+    <script>
+      load("game-client.wasm");
+    </script>
   </body>
 </html>
