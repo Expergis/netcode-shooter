@@ -6,16 +6,24 @@ use game_common::{InputPacket, StateSnapshot};
 use glam::Vec2;
 
 use netcode_core::sequence_less_than_or_equal;
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PLAYER_SPEED: f32 = 5.0; // must match game-server/src/ticker.rs
 const ARENA_HALF_SIZE: f32 = 10.0; // must match server ARENA_HALF_SIZE
 
 fn unix_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() as u64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
 }
 
 #[derive(Clone)]
@@ -27,6 +35,11 @@ struct InputRecord {
 pub struct PredictionEngine {
     pub local_id: Option<u32>,
     pub predicted_position: Vec2,
+    /// Estimated `server_unix_ms - local_unix_ms`; used to stamp shots with
+    /// the server render time (including interpolation and simulated delay).
+    pub server_time_offset_ms: i64,
+    /// Render delay in milliseconds (matches the interpolation buffer delay).
+    pub render_delay_ms: u64,
     history: VecDeque<InputRecord>,
     sequence: u32,
 }
@@ -36,6 +49,8 @@ impl PredictionEngine {
         Self {
             local_id: None,
             predicted_position: Vec2::ZERO,
+            server_time_offset_ms: 0,
+            render_delay_ms: 100,
             history: VecDeque::with_capacity(128),
             sequence: 0,
         }
@@ -57,9 +72,15 @@ impl PredictionEngine {
             Vec2::ZERO
         };
 
+        let timestamp_ms = unix_time_ms();
+        let server_now = (i128::from(timestamp_ms) + i128::from(self.server_time_offset_ms))
+            .clamp(0, i128::from(u64::MAX)) as u64;
+        let render_time_ms = server_now.saturating_sub(self.render_delay_ms);
+
         let packet = InputPacket {
             sequence: self.sequence,
-            timestamp_ms: unix_time_ms(), // server rewinds using this clock
+            timestamp_ms,
+            render_time_ms,
             movement,
             fire,
             aim_angle,
@@ -169,6 +190,7 @@ mod tests {
         assert_eq!(packet.movement, Vec2::new(1.0, 0.0));
         assert!(packet.fire);
         assert_eq!(packet.aim_angle, 0.5);
+        assert_eq!(packet.render_time_ms, packet.timestamp_ms.saturating_sub(100));
 
         // 5.0 units/sec * 0.1 sec = 0.5 units.
         assert_vec_approx(engine.predicted_position, Vec2::new(0.5, 0.0));
@@ -387,6 +409,21 @@ mod tests {
         assert_eq!(engine.local_id, Some(3));
         assert!(engine.history.is_empty());
         assert_vec_approx(engine.predicted_position, Vec2::new(4.0, 5.0));
+    }
+
+
+    #[test]
+    fn apply_input_uses_server_clock_offset_for_render_time() {
+        let mut engine = PredictionEngine::new();
+        engine.server_time_offset_ms = 250;
+        engine.render_delay_ms = 100;
+        let before = unix_time_ms();
+        let packet = engine.apply_input(Vec2::ZERO, true, 0.0, 0.0);
+        let after = unix_time_ms();
+        let expected_min = before.saturating_add(250).saturating_sub(100);
+        let expected_max = after.saturating_add(250).saturating_sub(100);
+        assert!(packet.render_time_ms >= expected_min);
+        assert!(packet.render_time_ms <= expected_max);
     }
 
     #[test]

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>Netcode Shooter — 128 Hz WebSocket Arena</title>
+    <meta
+      name="description"
+      content="Real-time 128 Hz WebSocket arena shooter with server-side lag compensation, deterministic bots, and a transitively observable netcode sandbox."
+    />
+    <meta name="theme-color" content="#09090b" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="canonical" href="https://game.expergis.com/" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Expergis Netcode Shooter" />
+    <meta property="og:title" content="Netcode Shooter — 128 Hz WebSocket Arena" />
+    <meta
+      property="og:description"
+      content="Jump straight into a solo arena with moving bots. Simulate latency and loss, toggle lag compensation, and inspect server-side rewind ghost hitboxes."
+    />
+    <meta property="og:url" content="https://game.expergis.com/" />
+    <meta property="og:image" content="https://game.expergis.com/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Netcode Shooter — 128 Hz WebSocket Arena" />
+    <meta
+      name="twitter:description"
+      content="Real-time arena shooter with server-side lag compensation and visible rewind hitboxes."
+    />
+    <meta name="twitter:image" content="https://game.expergis.com/og-image.png" />
+
+    <link data-trunk rel="css" href="styles.css" />
+    <link data-trunk rel="copy-file" href="favicon.svg" />
+    <link data-trunk rel="copy-file" href="robots.txt" />
+    <link data-trunk rel="copy-file" href="og-image.png" />
+    <link data-trunk rel="copy-file" href="sitemap.xml" />
+    <link data-trunk rel="rust" href="Cargo.toml" data-bin="game-client" data-wasm-opt="z" />
+  </head>
+  <body>
+    <canvas id="glcanvas" tabindex="0" aria-label="Netcode Shooter arena"></canvas>
+    <footer class="site-links">
+      <a href="https://expergis.com" target="_blank" rel="noopener noreferrer">expergis.com</a>
+      <span aria-hidden="true">·</span>
+      <a
+        href="https://github.com/Expergis/netcode-shooter"
+        target="_blank"
+        rel="noopener noreferrer"
+        >github.com/Expergis/netcode-shooter</a
+      >
+    </footer>
+    <noscript>
+      <div class="noscript">Netcode Shooter requires JavaScript and WebAssembly.</div>
+    </noscript>
+  </body>
+</html>
