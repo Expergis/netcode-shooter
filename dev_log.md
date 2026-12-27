@@ -47,9 +47,12 @@ Then implemented `interpolation.rs` and `main.rs`. The interpolation buffer keep
 Challenge of the day: keeping client/server constants and coordinate systems in sync (screen Y goes down, world Y goes up) and fixing the local entity ID protocol gap.
 
 Next: actually run server + clients together and test shooting/interpolation, and deal with the loopback shot timestamp/rewind issue from the ticker.
+
 # 27/12/2026
 
 Big phase: turned the loopback UDP demo into a deployable WebSocket game with a WASM client.
+
+**Note on tooling:** I used AI coding tools (OpenCode with an AI assistant) for most of today's code — architecture scaffolding, protocol updates, server modules, client UI/networking code, tests, CI workflows and docs. I reviewed the changes, ran the test suite and smoke-tested the native client against the server myself.
 
 Added `TransportChannel` in `netcode-core` (`try_send`/`poll_recv`/`link_stats` with `Reliability`) so the simulation never mentions WebSockets. `game-common` now carries `ClientMessage`/`ServerMessage` (welcome, snapshot, shot debug, telemetry, pong, link simulation) and `render_time_ms` in `InputPacket`.
 
@@ -57,4 +60,4 @@ Server split into `config`, `metrics`, `transport`, `room`, `rewind`, `ws`, `mai
 
 Client is now WASM-first: `web-sys` WebSocket on wasm32, threaded `tungstenite` for native dev (with Origin header), smooth interpolation, prediction/reconciliation snap indicator, collapsible controls panel, touch controls, Fira Code HUD, and static metadata/favicon/OG assets. Added Dockerfile + GHCR ARM64 workflow and Trunk build + atomic symlink deploy workflow.
 
-Challenge of the day: keeping the client render timestamp, interpolation delay, simulated half-RTT and server input delay consistent so rewind depth matches what the player actually saw. Also had to keep `netcode-core` free of Tokio for the wasm32 build.
+Challenge of the day: keeping the client render timestamp, interpolation delay, simulated half-RTT and server input delay consistent so rewind depth matches what the player actually saw. Also had to drop an unused Tokio dependency from `netcode-core` because it doesn't build for `wasm32-unknown-unknown`.
