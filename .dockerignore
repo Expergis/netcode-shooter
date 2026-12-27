@@ -1,0 +1,7 @@
+.git
+.github
+target
+dist
+game-client/dist
+game-client/og-image.png
+*.md

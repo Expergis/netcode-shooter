@@ -1,0 +1,105 @@
+name: Build and deploy WASM client
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "netcode-core/**"
+      - "game-common/**"
+      - "game-client/**"
+      - ".github/workflows/web-deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk and wasm-opt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+          cargo install trunk --locked
+
+      - name: Build static WASM bundle
+        run: |
+          cd game-client
+          trunk build --release --public-url /
+
+      - name: Collect dist artifact
+        run: |
+          mkdir -p dist
+          cp -r game-client/dist/. dist/
+          ls -la dist
+          test -f dist/index.html
+          test -f dist/robots.txt
+          ls dist/*.wasm
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Configure SSH
+        if: env.DEPLOY_HOST != '' && env.DEPLOY_USER != '' && env.DEPLOY_SSH_KEY != ''
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          PORT="${DEPLOY_PORT:-22}"
+          ssh-keyscan -p "$PORT" -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+          cat >> ~/.ssh/config <<CFG
+          Host deploy-target
+            HostName $DEPLOY_HOST
+            User $DEPLOY_USER
+            Port $PORT
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+          CFG
+
+      - name: Deploy atomically to /var/www/game/current
+        if: env.DEPLOY_HOST != '' && env.DEPLOY_USER != '' && env.DEPLOY_SSH_KEY != ''
+        run: |
+          SHA="$GITHUB_SHA"
+          RELEASE="/var/www/game/releases/$SHA"
+          ssh deploy-target "mkdir -p '$RELEASE'"
+          rsync -az --delete dist/ "deploy-target:$RELEASE/"
+          # Atomic symlink swap on the same filesystem.
+          ssh deploy-target "
+            set -euo pipefail
+            ln -s '$RELEASE' /var/www/game/current.next
+            mv -Tf /var/www/game/current.next /var/www/game/current
+            ls -ld /var/www/game/current
+            ls -dt /var/www/game/releases/* | tail -n +11 | xargs -r rm -rf
+          "
