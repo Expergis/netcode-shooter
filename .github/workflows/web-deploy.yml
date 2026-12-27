@@ -9,6 +9,7 @@ on:
       - "netcode-core/**"
       - "game-common/**"
       - "game-client/**"
+      - "scripts/build-web.sh"
       - ".github/workflows/web-deploy.yml"
   workflow_dispatch:
 
@@ -31,22 +32,23 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Trunk
-        run: cargo install trunk --locked
+      - name: Install wasm-opt (Binaryen version_131)
+        run: |
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz -o /tmp/binaryen.tar.gz
+          tar -xzf /tmp/binaryen.tar.gz -C /tmp
+          echo "/tmp/binaryen-version_131/bin" >> "$GITHUB_PATH"
 
       - name: Build static WASM bundle
-        run: |
-          cd game-client
-          trunk build --release --public-url /
+        run: ./scripts/build-web.sh
 
-      - name: Collect dist artifact
+      - name: Verify dist artifact
         run: |
-          mkdir -p dist
-          cp -r game-client/dist/. dist/
           ls -la dist
           test -f dist/index.html
           test -f dist/robots.txt
-          ls dist/*.wasm
+          test -f dist/mq_js_bundle.js
+          test -f dist/netcode_js_plugin.js
+          test -f dist/game-client.wasm
 
       - uses: actions/upload-artifact@v4
         with:
