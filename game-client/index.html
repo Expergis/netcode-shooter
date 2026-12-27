@@ -36,7 +36,14 @@
     <link data-trunk rel="copy-file" href="robots.txt" />
     <link data-trunk rel="copy-file" href="og-image.png" />
     <link data-trunk rel="copy-file" href="sitemap.xml" />
-    <link data-trunk rel="rust" href="Cargo.toml" data-bin="game-client" data-wasm-opt="z" />
+    <link
+      data-trunk
+      rel="rust"
+      href="Cargo.toml"
+      data-bin="game-client"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-mutable-globals --enable-sign-ext --enable-reference-types --enable-multivalue"
+    />
   </head>
   <body>
     <canvas id="glcanvas" tabindex="0" aria-label="Netcode Shooter arena"></canvas>

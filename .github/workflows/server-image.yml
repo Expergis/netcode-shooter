@@ -2,7 +2,7 @@ name: Build game-server ARM64 image
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"

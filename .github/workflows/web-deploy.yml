@@ -2,7 +2,7 @@ name: Build and deploy WASM client
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -31,11 +31,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Install Trunk and wasm-opt
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y binaryen
-          cargo install trunk --locked
+      - name: Install Trunk
+        run: cargo install trunk --locked
 
       - name: Build static WASM bundle
         run: |
