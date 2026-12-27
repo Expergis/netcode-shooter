@@ -47,3 +47,14 @@ Then implemented `interpolation.rs` and `main.rs`. The interpolation buffer keep
 Challenge of the day: keeping client/server constants and coordinate systems in sync (screen Y goes down, world Y goes up) and fixing the local entity ID protocol gap.
 
 Next: actually run server + clients together and test shooting/interpolation, and deal with the loopback shot timestamp/rewind issue from the ticker.
+# 27/12/2026
+
+Big phase: turned the loopback UDP demo into a deployable WebSocket game with a WASM client.
+
+Added `TransportChannel` in `netcode-core` (`try_send`/`poll_recv`/`link_stats` with `Reliability`) so the simulation never mentions WebSockets. `game-common` now carries `ClientMessage`/`ServerMessage` (welcome, snapshot, shot debug, telemetry, pong, link simulation) and `render_time_ms` in `InputPacket`.
+
+Server split into `config`, `metrics`, `transport`, `room`, `rewind`, `ws`, `main`. Rooms tick at fixed 128 Hz with clamped accumulator catch-up, spawn 5 deterministic bots (linear/orbit/figure-8/dasher), and keep a 128-tick snapshot ring. `WsClientTransport` isolates per-session RTT split and Unreliable-only loss injection, with per-session and Prometheus counters. Shots are evaluated in both live and rewound worlds; `ShotDebug` reports both target positions and the HUD/ghost rendering shows which shots needed rewind. Added Origin checks, per-IP/room caps, 2 KiB frame limit, 200 msg/s and 20 shots/s limits, and idle disconnects with a client Reconnect button.
+
+Client is now WASM-first: `web-sys` WebSocket on wasm32, threaded `tungstenite` for native dev (with Origin header), smooth interpolation, prediction/reconciliation snap indicator, collapsible controls panel, touch controls, Fira Code HUD, and static metadata/favicon/OG assets. Added Dockerfile + GHCR ARM64 workflow and Trunk build + atomic symlink deploy workflow.
+
+Challenge of the day: keeping the client render timestamp, interpolation delay, simulated half-RTT and server input delay consistent so rewind depth matches what the player actually saw. Also had to keep `netcode-core` free of Tokio for the wasm32 build.
