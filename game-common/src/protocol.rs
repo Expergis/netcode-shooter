@@ -11,7 +11,7 @@ use netcode_core::{Reliability, Timestamped};
 use serde::{Deserialize, Serialize};
 
 /// Protocol schema version exchanged in the Welcome message.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Hard limit for a single inbound WebSocket binary frame.
 pub const MAX_WS_MESSAGE_BYTES: usize = 2 * 1024;
@@ -116,6 +116,8 @@ impl StateSnapshot {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShotDebugEvent {
     pub shot_id: u64,
+    /// Player entity id of the shooter (used to tell own shots from others).
+    pub shooter_id: u32,
     pub hit_actual: bool,
     pub hit_with_rewind: bool,
     pub hit_without_rewind: bool,
@@ -223,6 +225,7 @@ mod tests {
     fn shot_debug() -> ShotDebugEvent {
         ShotDebugEvent {
             shot_id: 9,
+            shooter_id: 1,
             hit_actual: true,
             hit_with_rewind: true,
             hit_without_rewind: false,

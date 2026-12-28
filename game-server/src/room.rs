@@ -358,7 +358,7 @@ impl RoomClient {
 }
 
 struct PendingShot {
-    transport: Arc<WsClientTransport>,
+    shooter_id: u32,
     origin: Vec2,
     dir: Vec2,
     ray: Vec2,
@@ -584,7 +584,7 @@ impl Room {
                 };
                 let link_stats = client.transport.link_stats();
                 shots.push(PendingShot {
-                    transport: client.transport.clone(),
+                    shooter_id: client.player_id,
                     origin,
                     dir,
                     ray: dir * SHOT_RANGE,
@@ -654,6 +654,7 @@ impl Room {
 
             let event = ShotDebugEvent {
                 shot_id: self.shot_counter,
+                shooter_id: shot.shooter_id,
                 hit_actual: actual_hit.is_some(),
                 hit_with_rewind: eval.hit_with_rewind.is_some(),
                 hit_without_rewind: eval.hit_without_rewind.is_some(),
@@ -677,9 +678,12 @@ impl Room {
             );
 
             if let Ok(bytes) = bincode::serialize(&ServerMessage::ShotDebug(event)) {
-                let _ = shot
-                    .transport
-                    .try_send(Bytes::from(bytes), Reliability::Reliable);
+                let bytes = Bytes::from(bytes);
+                for client in self.clients.values() {
+                    let _ = client
+                        .transport
+                        .try_send(bytes.clone(), Reliability::Reliable);
+                }
             }
         }
 
@@ -1017,7 +1021,7 @@ mod tests {
         room.bots.clear();
 
         let (t1, mut rx1, id1) = client(&metrics);
-        let (t2, _rx2, id2) = client(&metrics);
+        let (t2, mut rx2, id2) = client(&metrics);
         room.join(id1, t1.clone()).unwrap();
         room.join(id2, t2).unwrap();
         let _ = drain(&mut rx1);
@@ -1054,6 +1058,7 @@ mod tests {
                 _ => None,
             })
             .expect("shot debug");
+        assert_eq!(debug.shooter_id, 1);
         assert!(debug.hit_actual);
         assert!(debug.hit_with_rewind);
         assert!(!debug.hit_without_rewind);
@@ -1064,6 +1069,19 @@ mod tests {
         assert!(debug.lag_comp_enabled);
         assert_vec_approx(debug.live_target_pos, Vec2::new(2.0, 1.0));
         assert_vec_approx(debug.rewound_target_pos, Vec2::new(2.0, 0.0));
+
+        // Shared rooms broadcast shot debug events so other players can render
+        // the shooter's server-confirmed beam.
+        let other_messages = drain(&mut rx2);
+        let other_debug = other_messages
+            .into_iter()
+            .find_map(|message| match message {
+                ServerMessage::ShotDebug(debug) => Some(debug),
+                _ => None,
+            })
+            .expect("shot debug broadcast to other client");
+        assert_eq!(other_debug.shot_id, debug.shot_id);
+        assert_eq!(other_debug.shooter_id, 1);
     }
 
     #[test]

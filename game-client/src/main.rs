@@ -26,6 +26,13 @@ const FIRE_COOLDOWN: f32 = 0.12;
 const PING_INTERVAL_MS: u64 = 1_000;
 const GHOST_FADE_MS: u64 = 1_200;
 const MAX_GHOSTS: usize = 32;
+const SHOT_BEAM_FADE_MS: u64 = 200;
+const MAX_SHOT_BEAMS: usize = 64;
+const LOCAL_TRACER_SPEED: f32 = 95.0; // world units per second
+const LOCAL_TRACER_TRAIL: f32 = 1.4; // world units
+const LOCAL_MUZZLE_FLASH_MS: u64 = 70;
+const LOCAL_TRACER_FADE_MS: u64 = 70;
+const MAX_LOCAL_TRACERS: usize = 24;
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
@@ -73,6 +80,52 @@ fn world_to_screen(world: Vec2) -> Vec2 {
     let center = vec2(screen_width() / 2.0, screen_height() / 2.0);
     let scale = view_scale();
     vec2(center.x + world.x * scale, center.y - world.y * scale)
+}
+
+/// Distance from `origin` along unit `dir` until the ray leaves the arena.
+fn ray_to_arena_exit(origin: Vec2, dir: Vec2) -> f32 {
+    let dir_len = dir.length();
+    if !dir_len.is_finite() || dir_len <= 1e-6 {
+        return 0.0;
+    }
+    let dir = dir / dir_len;
+    let half = ARENA_HALF_SIZE;
+    let mut exit = f32::INFINITY;
+    if dir.x > 1e-6 {
+        exit = exit.min((half - origin.x) / dir.x);
+    } else if dir.x < -1e-6 {
+        exit = exit.min((-half - origin.x) / dir.x);
+    }
+    if dir.y > 1e-6 {
+        exit = exit.min((half - origin.y) / dir.y);
+    } else if dir.y < -1e-6 {
+        exit = exit.min((-half - origin.y) / dir.y);
+    }
+    if exit.is_finite() && exit > 0.0 {
+        exit
+    } else {
+        0.0
+    }
+}
+
+/// Server-confirmed beam endpoint: hit target centre (rewound ghost circle
+/// when lag-compensated, live circle otherwise) or arena boundary on a miss.
+fn shot_beam_endpoint(event: &ShotDebugEvent) -> Vec2 {
+    let dir_len = event.shot_dir.length();
+    let dir = if dir_len.is_finite() && dir_len > 1e-6 {
+        event.shot_dir / dir_len
+    } else {
+        Vec2::X
+    };
+    if event.hit_actual {
+        if event.lag_comp_enabled && event.hit_with_rewind {
+            event.rewound_target_pos
+        } else {
+            event.live_target_pos
+        }
+    } else {
+        event.client_origin + dir * ray_to_arena_exit(event.client_origin, dir)
+    }
 }
 
 // ── Simple UI rectangles / pointer abstraction ───────────────────────────────
@@ -152,6 +205,28 @@ struct GhostEffect {
     received_at_ms: u64,
 }
 
+struct LocalShotTracer {
+    origin: Vec2,
+    dir: Vec2,
+    spawned_at_ms: u64,
+    max_distance: f32,
+}
+
+impl LocalShotTracer {
+    fn travel_ms(&self) -> u64 {
+        ((self.max_distance.max(0.0) / LOCAL_TRACER_SPEED) * 1000.0).ceil() as u64
+    }
+
+    fn lifetime_ms(&self) -> u64 {
+        self.travel_ms() + LOCAL_TRACER_FADE_MS
+    }
+}
+
+struct ShotBeamEffect {
+    event: ShotDebugEvent,
+    received_at_ms: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SliderId {
     Rtt,
@@ -196,6 +271,8 @@ struct GameClient {
     saved_by_rewind: u64,
     last_debug: Option<ShotDebugEvent>,
     ghosts: VecDeque<GhostEffect>,
+    shot_beams: VecDeque<ShotBeamEffect>,
+    local_tracers: VecDeque<LocalShotTracer>,
 
     // Prediction snap indicator
     snap_until_ms: u64,
@@ -258,6 +335,8 @@ impl GameClient {
             saved_by_rewind: 0,
             last_debug: None,
             ghosts: VecDeque::new(),
+            shot_beams: VecDeque::new(),
+            local_tracers: VecDeque::new(),
             snap_until_ms: 0,
             snap_delta: 0.0,
             panel_open: true,
@@ -289,6 +368,8 @@ impl GameClient {
         self.last_snapshot_ts = None;
         self.snapshot_times.clear();
         self.ghosts.clear();
+        self.shot_beams.clear();
+        self.local_tracers.clear();
         self.last_debug = None;
         self.snap_until_ms = 0;
         self.snap_delta = 0.0;
@@ -368,6 +449,26 @@ impl GameClient {
         self.saved_by_rewind = 0;
         self.last_debug = None;
         self.ghosts.clear();
+        self.shot_beams.clear();
+        self.local_tracers.clear();
+    }
+
+    fn spawn_local_tracer(&mut self, now_ms: u64, aim_angle: f32) {
+        if !aim_angle.is_finite() {
+            return;
+        }
+        let dir = vec2(aim_angle.cos(), aim_angle.sin());
+        let origin = self.predictor.predicted_position + dir * (PLAYER_RADIUS + 0.01);
+        let max_distance = ray_to_arena_exit(origin, dir);
+        self.local_tracers.push_back(LocalShotTracer {
+            origin,
+            dir,
+            spawned_at_ms: now_ms,
+            max_distance,
+        });
+        while self.local_tracers.len() > MAX_LOCAL_TRACERS {
+            self.local_tracers.pop_front();
+        }
     }
 
     // ── Update ────────────────────────────────────────────────────────────────
@@ -383,6 +484,13 @@ impl GameClient {
         let now_ms = unix_time_ms();
         let dt = get_frame_time().min(0.1);
         let pointer = read_pointer();
+
+        self.local_tracers.retain(|tracer| {
+            now_ms.saturating_sub(tracer.spawned_at_ms) < tracer.lifetime_ms()
+        });
+        self.shot_beams.retain(|beam| {
+            now_ms.saturating_sub(beam.received_at_ms) < SHOT_BEAM_FADE_MS
+        });
 
         self.process_network(now_ms);
 
@@ -535,6 +643,9 @@ impl GameClient {
                 let packet =
                     self.predictor
                         .apply_input(movement, fire, self.aim_angle, step_dt);
+                if fire {
+                    self.spawn_local_tracer(now_ms, packet.aim_angle);
+                }
                 self.send_message(&ClientMessage::Input(packet));
             }
         }
@@ -594,22 +705,32 @@ impl GameClient {
             }
             ServerMessage::Snapshot(snapshot) => self.handle_snapshot(snapshot, now_ms),
             ServerMessage::ShotDebug(debug) => {
-                self.total_shots += 1;
-                if debug.hit_actual {
-                    self.hits += 1;
-                } else {
-                    self.misses += 1;
+                let is_local = Some(debug.shooter_id) == self.player_id;
+                if is_local {
+                    self.total_shots += 1;
+                    if debug.hit_actual {
+                        self.hits += 1;
+                    } else {
+                        self.misses += 1;
+                    }
+                    if debug.hit_with_rewind && !debug.hit_without_rewind {
+                        self.saved_by_rewind += 1;
+                    }
+                    self.last_debug = Some(debug.clone());
+                    self.ghosts.push_back(GhostEffect {
+                        event: debug.clone(),
+                        received_at_ms: now_ms,
+                    });
+                    while self.ghosts.len() > MAX_GHOSTS {
+                        self.ghosts.pop_front();
+                    }
                 }
-                if debug.hit_with_rewind && !debug.hit_without_rewind {
-                    self.saved_by_rewind += 1;
-                }
-                self.last_debug = Some(debug.clone());
-                self.ghosts.push_back(GhostEffect {
+                self.shot_beams.push_back(ShotBeamEffect {
                     event: debug,
                     received_at_ms: now_ms,
                 });
-                while self.ghosts.len() > MAX_GHOSTS {
-                    self.ghosts.pop_front();
+                while self.shot_beams.len() > MAX_SHOT_BEAMS {
+                    self.shot_beams.pop_front();
                 }
             }
             ServerMessage::Telemetry(telemetry) => {
@@ -735,6 +856,8 @@ impl GameClient {
 
         self.draw_arena(now_ms);
         self.draw_entities(now_ms);
+        self.draw_local_tracers(now_ms);
+        self.draw_shot_beams(now_ms);
         self.draw_ghosts(now_ms);
         self.draw_touch_controls();
         self.draw_hud(now_ms);
@@ -935,6 +1058,117 @@ impl GameClient {
         }
     }
 
+    fn draw_local_tracers(&self, now_ms: u64) {
+        for tracer in &self.local_tracers {
+            let elapsed = now_ms.saturating_sub(tracer.spawned_at_ms);
+            if elapsed >= tracer.lifetime_ms() {
+                continue;
+            }
+            let travel_ms = tracer.travel_ms();
+            let traveled =
+                ((elapsed as f32 / 1000.0) * LOCAL_TRACER_SPEED).min(tracer.max_distance);
+            let tail_dist = (traveled - LOCAL_TRACER_TRAIL).max(0.0);
+            let head = world_to_screen(tracer.origin + tracer.dir * traveled);
+            let tail = world_to_screen(tracer.origin + tracer.dir * tail_dist);
+            let fade = if elapsed <= travel_ms {
+                1.0
+            } else {
+                (1.0 - (elapsed - travel_ms) as f32 / LOCAL_TRACER_FADE_MS as f32)
+                    .clamp(0.0, 1.0)
+            };
+            let alpha = (fade * 255.0).round().clamp(0.0, 255.0) as u8;
+
+            draw_line(
+                tail.x,
+                tail.y,
+                head.x,
+                head.y,
+                6.0,
+                rgba(255, 200, 80, (fade * 60.0) as u8),
+            );
+            draw_line(
+                tail.x,
+                tail.y,
+                head.x,
+                head.y,
+                2.4,
+                rgba(255, 246, 205, alpha),
+            );
+            draw_circle(head.x, head.y, 3.0, rgba(255, 250, 225, alpha));
+
+            if elapsed < LOCAL_MUZZLE_FLASH_MS {
+                let mf = 1.0 - elapsed as f32 / LOCAL_MUZZLE_FLASH_MS as f32;
+                let muzzle = world_to_screen(tracer.origin);
+                draw_circle(
+                    muzzle.x,
+                    muzzle.y,
+                    9.0 * (0.6 + 0.4 * mf),
+                    rgba(255, 190, 70, (mf * 90.0) as u8),
+                );
+                draw_circle(
+                    muzzle.x,
+                    muzzle.y,
+                    4.5 * (0.5 + 0.5 * mf),
+                    rgba(255, 247, 214, (mf * 235.0) as u8),
+                );
+            }
+        }
+    }
+
+    fn draw_shot_beams(&self, now_ms: u64) {
+        for beam in &self.shot_beams {
+            let age = now_ms.saturating_sub(beam.received_at_ms);
+            if age >= SHOT_BEAM_FADE_MS {
+                continue;
+            }
+            let fade = (1.0 - age as f32 / SHOT_BEAM_FADE_MS as f32).clamp(0.0, 1.0);
+            let event = &beam.event;
+            let origin = world_to_screen(event.client_origin);
+            let endpoint = world_to_screen(shot_beam_endpoint(event));
+            if (endpoint - origin).length_squared() < 0.25 {
+                continue;
+            }
+
+            if event.hit_actual {
+                let alpha = (fade * 245.0) as u8;
+                draw_line(
+                    origin.x,
+                    origin.y,
+                    endpoint.x,
+                    endpoint.y,
+                    9.0,
+                    rgba(255, 190, 60, (fade * 45.0) as u8),
+                );
+                draw_line(
+                    origin.x,
+                    origin.y,
+                    endpoint.x,
+                    endpoint.y,
+                    3.2,
+                    rgba(255, 221, 112, alpha),
+                );
+                draw_circle(
+                    endpoint.x,
+                    endpoint.y,
+                    4.5 + 3.0 * (1.0 - fade),
+                    rgba(255, 245, 195, alpha),
+                );
+                draw_circle_lines(
+                    endpoint.x,
+                    endpoint.y,
+                    9.0 + 6.0 * (1.0 - fade),
+                    1.5,
+                    rgba(255, 205, 80, (fade * 210.0) as u8),
+                );
+            } else {
+                let alpha = (fade * 190.0) as u8;
+                let color = rgba(148, 163, 184, alpha);
+                draw_dashed_segment(origin, endpoint, 10.0, 7.0, 1.6, color);
+                draw_circle(endpoint.x, endpoint.y, 2.5, color);
+            }
+        }
+    }
+
     fn draw_ghosts(&self, now_ms: u64) {
         if !self.debug_ghosts {
             return;
@@ -978,18 +1212,6 @@ impl GameClient {
                 rgba(239, 68, 68, (fade * 210.0) as u8),
             );
             draw_circle(live.x, live.y, 3.0, rgba(56, 189, 248, (fade * 230.0) as u8));
-
-            // Short shot tracer from the recorded origin.
-            let origin = world_to_screen(event.client_origin);
-            let dir = vec2(event.shot_dir.x, -event.shot_dir.y);
-            draw_line(
-                origin.x,
-                origin.y,
-                origin.x + dir.x * 90.0,
-                origin.y + dir.y * 90.0,
-                1.5,
-                rgba(212, 175, 55, (fade * 120.0) as u8),
-            );
 
             if fade > 0.45 {
                 let label = if event.lag_comp_enabled {
@@ -1459,6 +1681,30 @@ fn on_off(value: bool) -> &'static str {
     }
 }
 
+fn draw_dashed_segment(
+    from: Vec2,
+    to: Vec2,
+    dash_px: f32,
+    gap_px: f32,
+    width: f32,
+    color: Color,
+) {
+    let delta = to - from;
+    let length = delta.length();
+    if length <= 1e-4 {
+        return;
+    }
+    let dir = delta / length;
+    let mut start = 0.0;
+    while start < length {
+        let end = (start + dash_px).min(length);
+        let a = from + dir * start;
+        let b = from + dir * end;
+        draw_line(a.x, a.y, b.x, b.y, width, color);
+        start += dash_px + gap_px;
+    }
+}
+
 fn draw_dashed_circle(center: Vec2, radius: f32, color: Color) {
     let segments = 24;
     let step = std::f32::consts::TAU / segments as f32;
@@ -1521,5 +1767,72 @@ async fn main() {
             }
             frame_start = std::time::Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_vec_approx(actual: Vec2, expected: Vec2) {
+        assert!(
+            (actual - expected).length() < 1e-4,
+            "expected {actual:?} to approximately equal {expected:?}"
+        );
+    }
+
+    fn shot_event(hit_actual: bool, lag_comp: bool, hit_with_rewind: bool) -> ShotDebugEvent {
+        ShotDebugEvent {
+            shot_id: 1,
+            shooter_id: 1,
+            hit_actual,
+            hit_with_rewind,
+            hit_without_rewind: hit_actual,
+            rewind_ms: 64,
+            rewind_ticks: 8,
+            client_origin: Vec2::new(-2.0, 0.0),
+            shot_dir: Vec2::new(1.0, 0.0),
+            live_target_pos: Vec2::new(2.0, 1.0),
+            rewound_target_pos: Vec2::new(2.0, 0.0),
+            target_radius: PLAYER_RADIUS,
+            delta_px: 30.0,
+            target_id: 2,
+            lag_comp_enabled: lag_comp,
+        }
+    }
+
+    #[test]
+    fn ray_to_arena_exit_handles_axis_and_diagonal_rays() {
+        assert!((ray_to_arena_exit(Vec2::ZERO, Vec2::new(1.0, 0.0)) - 10.0).abs() < 1e-4);
+        assert!((ray_to_arena_exit(Vec2::ZERO, Vec2::new(0.0, -1.0)) - 10.0).abs() < 1e-4);
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        let expected = 10.0 / diag;
+        assert!(
+            (ray_to_arena_exit(Vec2::ZERO, Vec2::new(diag, diag)) - expected).abs() < 1e-4
+        );
+        assert_eq!(ray_to_arena_exit(Vec2::ZERO, Vec2::ZERO), 0.0);
+    }
+
+    #[test]
+    fn hit_beam_aims_through_rewound_ghost_or_live_circle() {
+        let rewound_hit = shot_event(true, true, true);
+        assert_vec_approx(
+            shot_beam_endpoint(&rewound_hit),
+            rewound_hit.rewound_target_pos,
+        );
+
+        let live_hit = shot_event(true, false, true);
+        assert_vec_approx(shot_beam_endpoint(&live_hit), live_hit.live_target_pos);
+    }
+
+    #[test]
+    fn miss_beam_extends_to_arena_boundary_along_shot_direction() {
+        let mut miss = shot_event(false, true, false);
+        miss.client_origin = Vec2::new(0.0, 0.0);
+        miss.shot_dir = Vec2::new(1.0, 0.0);
+        assert_vec_approx(
+            shot_beam_endpoint(&miss),
+            Vec2::new(ARENA_HALF_SIZE, 0.0),
+        );
     }
 }
