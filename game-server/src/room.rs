@@ -644,6 +644,7 @@ impl Room {
                 &self.ring_buffer,
                 shot.target_timestamp_ms,
                 self.config.max_rewind_ms,
+                shot.shooter_id,
                 shot.origin,
                 shot.ray,
             ) else {
@@ -1124,6 +1125,46 @@ mod tests {
         room.tick_once(1_005, 0, TICK_RATE.dt());
         assert_eq!(room.clients.get(&id1).unwrap().health, MAX_HEALTH - SHOT_DAMAGE);
         assert!(room.clients.get(&id2).unwrap().position.y > 0.0);
+    }
+
+    #[test]
+    fn shooting_backwards_while_walking_does_not_damage_shooter() {
+        let (mut room, metrics) = make_room();
+        room.bots.clear();
+
+        let (t1, mut rx1, id1) = client(&metrics);
+        let (t2, mut rx2, id2) = client(&metrics);
+        room.join(id1, t1.clone()).unwrap();
+        room.join(id2, t2).unwrap();
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        // Player 1 walks right from x=-1 to x=0 while player 2 stands at x=-4.
+        room.clients.get_mut(&id1).unwrap().position = Vec2::new(-1.0, 0.0);
+        room.clients.get_mut(&id2).unwrap().position = Vec2::new(-4.0, 0.0);
+        room.tick_once(1_000, 0, TICK_RATE.dt());
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        room.clients.get_mut(&id1).unwrap().movement = Vec2::new(1.0, 0.0);
+        room.tick_once(1_001, 0, 0.2); // x: -1 -> 0
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+        assert_vec_approx(
+            room.clients.get(&id1).unwrap().position,
+            Vec2::new(0.0, 0.0),
+        );
+
+        // Fire left (opposite the walk direction) with a render time that rewinds
+        // to the previous snapshot, where player 1 stood at x=-1 on the ray.
+        feed(&t1, &input(1, true, std::f32::consts::PI, 1_000));
+        room.tick_once(1_002, 0, TICK_RATE.dt());
+
+        assert_eq!(room.clients.get(&id1).unwrap().health, MAX_HEALTH);
+        assert_eq!(
+            room.clients.get(&id2).unwrap().health,
+            MAX_HEALTH - SHOT_DAMAGE
+        );
     }
 
     #[test]

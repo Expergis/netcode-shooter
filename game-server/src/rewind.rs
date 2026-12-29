@@ -52,11 +52,12 @@ fn cast_entities(
     entities: &[EntityState],
     ray_origin: Vec2,
     ray_dir: Vec2,
+    shooter_id: u32,
 ) -> Option<HitTarget> {
     let mut best: Option<HitTarget> = None;
 
     for entity in entities {
-        if entity.health == 0 {
+        if entity.health == 0 || entity.id == shooter_id {
             continue;
         }
 
@@ -89,6 +90,7 @@ impl ShooterRewindAdapter {
         ring_buffer: &RingBuffer<StateSnapshot, ROOM_HISTORY_TICKS>,
         target_timestamp_ms: u64,
         max_rewind_ms: u64,
+        shooter_id: u32,
         ray_origin: Vec2,
         ray_dir: Vec2,
     ) -> Option<RewindEvaluation> {
@@ -107,8 +109,10 @@ impl ShooterRewindAdapter {
         .or_else(|| ring_buffer.oldest().map(|snap| snap.entities.clone()))
         .unwrap_or_else(|| newest.entities.clone());
 
-        let hit_with_rewind = cast_entities(&rewound_entities, ray_origin, ray_dir);
-        let hit_without_rewind = cast_entities(&newest.entities, ray_origin, ray_dir);
+        let hit_with_rewind =
+            cast_entities(&rewound_entities, ray_origin, ray_dir, shooter_id);
+        let hit_without_rewind =
+            cast_entities(&newest.entities, ray_origin, ray_dir, shooter_id);
 
         let rewind_ms = newest_ts.saturating_sub(clamped_target_ms) as u32;
         let rewind_ticks = ring_buffer
@@ -133,6 +137,7 @@ impl ShooterRewindAdapter {
         ring_buffer: &RingBuffer<StateSnapshot, ROOM_HISTORY_TICKS>,
         shot_timestamp: u64,
         max_rewind_ms: u64,
+        shooter_id: u32,
         ray_origin: Vec2,
         ray_dir: Vec2,
     ) -> Option<u32> {
@@ -140,6 +145,7 @@ impl ShooterRewindAdapter {
             ring_buffer,
             shot_timestamp,
             max_rewind_ms,
+            shooter_id,
             ray_origin,
             ray_dir,
         )?
@@ -183,6 +189,7 @@ mod tests {
             &buf,
             1100,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         );
@@ -205,6 +212,7 @@ mod tests {
             &buf,
             1000,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         );
@@ -226,10 +234,45 @@ mod tests {
             &buf,
             1000,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         );
         assert_eq!(hit, Some(3));
+    }
+
+    #[test]
+    fn shooting_backwards_ignores_shooter_rewound_position() {
+        let mut buf: RingBuffer<StateSnapshot, ROOM_HISTORY_TICKS> = RingBuffer::new();
+        // Shooter id 1 walked right from x=-1 to x=0, then fired left while the
+        // client's render time still mapped to the older snapshot. The ray from
+        // just left of x=0 crosses id 1's own rewound hitbox at x=-1 before id 2.
+        buf.push(snapshot(
+            1000,
+            vec![
+                entity(1, Vec2::new(-1.0, 0.0), 100),
+                entity(2, Vec2::new(-4.0, 0.0), 100),
+            ],
+        ));
+        buf.push(snapshot(
+            1200,
+            vec![
+                entity(1, Vec2::new(0.0, 0.0), 100),
+                entity(2, Vec2::new(-4.0, 0.0), 100),
+            ],
+        ));
+
+        let eval = ShooterRewindAdapter::evaluate(
+            &buf,
+            1000,
+            250,
+            1,
+            Vec2::new(-0.41, 0.0),
+            Vec2::new(-100.0, 0.0),
+        )
+        .unwrap();
+        assert_eq!(eval.hit_with_rewind.unwrap().id, 2);
+        assert_eq!(eval.hit_without_rewind.unwrap().id, 2);
     }
 
     #[test]
@@ -241,6 +284,7 @@ mod tests {
             &buf,
             1000,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         );
@@ -254,6 +298,7 @@ mod tests {
             &buf,
             1000,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         );
@@ -270,6 +315,7 @@ mod tests {
             &buf,
             3000,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         )
@@ -290,6 +336,7 @@ mod tests {
             &buf,
             900,
             1000,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         )
@@ -307,6 +354,7 @@ mod tests {
             &buf,
             1100,
             250,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         )
@@ -329,6 +377,7 @@ mod tests {
             &buf,
             1100,
             250,
+            1,
             Vec2::new(0.0, 0.0),
             Vec2::new(100.0, 0.0),
         )
