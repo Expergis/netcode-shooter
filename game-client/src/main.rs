@@ -12,7 +12,8 @@ mod prediction;
 use std::collections::{HashMap, VecDeque};
 
 use game_common::{
-    ClientMessage, EntityState, ServerMessage, ServerTelemetry, ShotDebugEvent, StateSnapshot,
+    deserialize_server_message, ClientMessage, EntityState, ServerMessage, ServerTelemetry,
+    ShotDebugEvent, StateSnapshot, LEGACY_SHOT_SHOOTER_ID,
 };
 use interpolation::{InterpolationBuffer, INTERP_DELAY_MS};
 use macroquad::prelude::*;
@@ -240,6 +241,7 @@ struct GameClient {
     room_request: Option<String>,
     room_id: Option<String>,
     player_id: Option<u32>,
+    server_protocol_version: Option<u16>,
 
     predictor: PredictionEngine,
     interpolator: InterpolationBuffer,
@@ -305,6 +307,7 @@ impl GameClient {
             room_request: room_request.clone(),
             room_id: None,
             player_id: None,
+            server_protocol_version: None,
             predictor: PredictionEngine::new(),
             interpolator: InterpolationBuffer::new(),
             latest_entities: HashMap::new(),
@@ -361,6 +364,7 @@ impl GameClient {
         self.net = None;
         self.room_id = None;
         self.player_id = None;
+        self.server_protocol_version = None;
         self.predictor = PredictionEngine::new();
         self.interpolator = InterpolationBuffer::new();
         self.latest_entities.clear();
@@ -660,7 +664,10 @@ impl GameClient {
         for event in events {
             match event {
                 NetEvent::Message(bytes) => {
-                    let message: ServerMessage = match bincode::deserialize(&bytes) {
+                    let message = match deserialize_server_message(
+                        &bytes,
+                        self.server_protocol_version,
+                    ) {
                         Ok(message) => message,
                         Err(err) => {
                             tracing::warn!("dropping malformed server message: {err}");
@@ -691,6 +698,7 @@ impl GameClient {
                 self.phase = Phase::Connected;
                 self.player_id = Some(player_id);
                 self.room_id = Some(room_id);
+                self.server_protocol_version = Some(protocol_version);
                 self.predictor.local_id = Some(player_id);
                 self.telemetry.tick_rate_hz = tick_rate_hz;
                 self.telemetry.rewind_buffer_ms = max_rewind_ms as u32 * 2;
@@ -705,7 +713,7 @@ impl GameClient {
             }
             ServerMessage::Snapshot(snapshot) => self.handle_snapshot(snapshot, now_ms),
             ServerMessage::ShotDebug(debug) => {
-                let is_local = Some(debug.shooter_id) == self.player_id;
+                let is_local = is_local_shot(debug.shooter_id, self.player_id);
                 if is_local {
                     self.total_shots += 1;
                     if debug.hit_actual {
@@ -1673,6 +1681,10 @@ impl GameClient {
     }
 }
 
+fn is_local_shot(shooter_id: u32, player_id: Option<u32>) -> bool {
+    shooter_id == LEGACY_SHOT_SHOOTER_ID || Some(shooter_id) == player_id
+}
+
 fn on_off(value: bool) -> &'static str {
     if value {
         "ON"
@@ -1811,6 +1823,13 @@ mod tests {
             (ray_to_arena_exit(Vec2::ZERO, Vec2::new(diag, diag)) - expected).abs() < 1e-4
         );
         assert_eq!(ray_to_arena_exit(Vec2::ZERO, Vec2::ZERO), 0.0);
+    }
+
+    #[test]
+    fn legacy_v1_shot_debug_is_treated_as_local() {
+        assert!(is_local_shot(LEGACY_SHOT_SHOOTER_ID, Some(1)));
+        assert!(is_local_shot(1, Some(1)));
+        assert!(!is_local_shot(2, Some(1)));
     }
 
     #[test]

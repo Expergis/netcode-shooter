@@ -12,7 +12,7 @@ pub mod protocol;
 // can write `use game_common::StateSnapshot` instead of the full path.
 pub use math::{lerp, lerp_vec2, segment_circle_intersect};
 pub use protocol::{
-    clamp_link_simulation, ClientMessage, EntityState, InputPacket, ServerMessage,
-    ServerTelemetry, ShotDebugEvent, StateSnapshot, MAX_SIM_LOSS_PCT, MAX_SIM_RTT_MS,
-    MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION, WORLD_SCALE,
+    clamp_link_simulation, deserialize_server_message, ClientMessage, EntityState, InputPacket,
+    ServerMessage, ServerTelemetry, ShotDebugEvent, StateSnapshot, LEGACY_SHOT_SHOOTER_ID,
+    MAX_SIM_LOSS_PCT, MAX_SIM_RTT_MS, MAX_WS_MESSAGE_BYTES, PROTOCOL_VERSION, WORLD_SCALE,
 };

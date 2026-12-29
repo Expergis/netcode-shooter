@@ -13,6 +13,12 @@ use serde::{Deserialize, Serialize};
 /// Protocol schema version exchanged in the Welcome message.
 pub const PROTOCOL_VERSION: u16 = 2;
 
+/// Sentinel shooter id for legacy v1 `ShotDebug` frames.
+///
+/// Protocol v1 did not include `shooter_id`; the server only sent those frames
+/// to the shooter, so clients can safely treat them as local shots.
+pub const LEGACY_SHOT_SHOOTER_ID: u32 = 0;
+
 /// Hard limit for a single inbound WebSocket binary frame.
 pub const MAX_WS_MESSAGE_BYTES: usize = 2 * 1024;
 
@@ -177,6 +183,110 @@ impl ServerMessage {
     }
 }
 
+/// Protocol-v1 shot debug layout, kept for rolling deploys where a newer
+/// browser client connects to a server still exposing `PROTOCOL_VERSION == 1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct LegacyShotDebugEventV1 {
+    shot_id: u64,
+    hit_actual: bool,
+    hit_with_rewind: bool,
+    hit_without_rewind: bool,
+    rewind_ms: u32,
+    rewind_ticks: u32,
+    client_origin: Vec2,
+    shot_dir: Vec2,
+    live_target_pos: Vec2,
+    rewound_target_pos: Vec2,
+    target_radius: f32,
+    delta_px: f32,
+    target_id: u32,
+    lag_comp_enabled: bool,
+}
+
+impl From<LegacyShotDebugEventV1> for ShotDebugEvent {
+    fn from(legacy: LegacyShotDebugEventV1) -> Self {
+        Self {
+            shot_id: legacy.shot_id,
+            shooter_id: LEGACY_SHOT_SHOOTER_ID,
+            hit_actual: legacy.hit_actual,
+            hit_with_rewind: legacy.hit_with_rewind,
+            hit_without_rewind: legacy.hit_without_rewind,
+            rewind_ms: legacy.rewind_ms,
+            rewind_ticks: legacy.rewind_ticks,
+            client_origin: legacy.client_origin,
+            shot_dir: legacy.shot_dir,
+            live_target_pos: legacy.live_target_pos,
+            rewound_target_pos: legacy.rewound_target_pos,
+            target_radius: legacy.target_radius,
+            delta_px: legacy.delta_px,
+            target_id: legacy.target_id,
+            lag_comp_enabled: legacy.lag_comp_enabled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+enum LegacyServerMessageV1 {
+    Welcome {
+        player_id: u32,
+        room_id: String,
+        tick_rate_hz: u16,
+        max_rewind_ms: u16,
+        protocol_version: u16,
+    },
+    Snapshot(StateSnapshot),
+    ShotDebug(LegacyShotDebugEventV1),
+    Telemetry(ServerTelemetry),
+    Pong { nonce: u32, server_time_ms: u64 },
+}
+
+impl From<LegacyServerMessageV1> for ServerMessage {
+    fn from(legacy: LegacyServerMessageV1) -> Self {
+        match legacy {
+            LegacyServerMessageV1::Welcome {
+                player_id,
+                room_id,
+                tick_rate_hz,
+                max_rewind_ms,
+                protocol_version,
+            } => Self::Welcome {
+                player_id,
+                room_id,
+                tick_rate_hz,
+                max_rewind_ms,
+                protocol_version,
+            },
+            LegacyServerMessageV1::Snapshot(snapshot) => Self::Snapshot(snapshot),
+            LegacyServerMessageV1::ShotDebug(event) => Self::ShotDebug(event.into()),
+            LegacyServerMessageV1::Telemetry(telemetry) => Self::Telemetry(telemetry),
+            LegacyServerMessageV1::Pong {
+                nonce,
+                server_time_ms,
+            } => Self::Pong {
+                nonce,
+                server_time_ms,
+            },
+        }
+    }
+}
+
+/// Decode a server frame using the layout negotiated in the Welcome message.
+///
+/// A v2 client talking to a v1 server must still decode `ShotDebug` frames, or
+/// ghost hitboxes and shot counters silently disappear during a rolling deploy.
+pub fn deserialize_server_message(
+    bytes: &[u8],
+    protocol_version: Option<u16>,
+) -> Result<ServerMessage, bincode::Error> {
+    match protocol_version {
+        Some(version) if version < PROTOCOL_VERSION => {
+            let legacy: LegacyServerMessageV1 = bincode::deserialize(bytes)?;
+            Ok(legacy.into())
+        }
+        _ => bincode::deserialize(bytes),
+    }
+}
+
 /// Clamp client-requested link simulation to safe server-side limits.
 #[inline]
 pub fn clamp_link_simulation(rtt_ms: u16, loss_pct: u8) -> (u16, u8) {
@@ -239,6 +349,26 @@ mod tests {
             delta_px: 15.0,
             target_id: 2,
             lag_comp_enabled: true,
+        }
+    }
+
+    fn legacy_shot_debug() -> LegacyShotDebugEventV1 {
+        let current = shot_debug();
+        LegacyShotDebugEventV1 {
+            shot_id: current.shot_id,
+            hit_actual: current.hit_actual,
+            hit_with_rewind: current.hit_with_rewind,
+            hit_without_rewind: current.hit_without_rewind,
+            rewind_ms: current.rewind_ms,
+            rewind_ticks: current.rewind_ticks,
+            client_origin: current.client_origin,
+            shot_dir: current.shot_dir,
+            live_target_pos: current.live_target_pos,
+            rewound_target_pos: current.rewound_target_pos,
+            target_radius: current.target_radius,
+            delta_px: current.delta_px,
+            target_id: current.target_id,
+            lag_comp_enabled: current.lag_comp_enabled,
         }
     }
 
@@ -368,6 +498,31 @@ mod tests {
         };
         let bytes = bincode::serialize(&pong).unwrap();
         assert_eq!(bincode::deserialize::<ServerMessage>(&bytes).unwrap(), pong);
+    }
+
+    #[test]
+    fn legacy_v1_shot_debug_still_decodes() {
+        // Wire bytes produced by a v1 server (no shooter_id field).
+        let legacy = LegacyServerMessageV1::ShotDebug(legacy_shot_debug());
+        let bytes = bincode::serialize(&legacy).unwrap();
+        let decoded = deserialize_server_message(&bytes, Some(1)).unwrap();
+        let ServerMessage::ShotDebug(debug) = decoded else {
+            panic!("expected shot debug");
+        };
+        assert_eq!(debug.shot_id, 9);
+        assert_eq!(debug.shooter_id, LEGACY_SHOT_SHOOTER_ID);
+        assert!(debug.hit_actual);
+        assert!(debug.lag_comp_enabled);
+        assert_eq!(debug.rewound_target_pos, Vec2::new(3.0, 0.0));
+    }
+
+    #[test]
+    fn v2_shot_debug_uses_negotiated_layout() {
+        let bytes = bincode::serialize(&ServerMessage::ShotDebug(shot_debug())).unwrap();
+        assert_eq!(
+            deserialize_server_message(&bytes, Some(PROTOCOL_VERSION)).unwrap(),
+            ServerMessage::ShotDebug(shot_debug())
+        );
     }
 
     #[test]
