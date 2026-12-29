@@ -27,6 +27,7 @@ const FIRE_COOLDOWN: f32 = 0.12;
 const PING_INTERVAL_MS: u64 = 1_000;
 const GHOST_FADE_MS: u64 = 1_200;
 const MAX_GHOSTS: usize = 32;
+const PLAYER_RESPAWN_DELAY_MS: u64 = 2_000;
 const SHOT_BEAM_FADE_MS: u64 = 200;
 const MAX_SHOT_BEAMS: usize = 64;
 const LOCAL_TRACER_SPEED: f32 = 95.0; // world units per second
@@ -247,6 +248,7 @@ struct GameClient {
     interpolator: InterpolationBuffer,
     latest_entities: HashMap<u32, EntityState>,
     local_health: u8,
+    respawn_until_ms: u64,
     last_snapshot_ts: Option<u64>,
     snapshot_times: VecDeque<u64>,
     telemetry: ServerTelemetry,
@@ -312,6 +314,7 @@ impl GameClient {
             interpolator: InterpolationBuffer::new(),
             latest_entities: HashMap::new(),
             local_health: 100,
+            respawn_until_ms: 0,
             last_snapshot_ts: None,
             snapshot_times: VecDeque::new(),
             telemetry: ServerTelemetry {
@@ -369,6 +372,7 @@ impl GameClient {
         self.interpolator = InterpolationBuffer::new();
         self.latest_entities.clear();
         self.local_health = 100;
+        self.respawn_until_ms = 0;
         self.last_snapshot_ts = None;
         self.snapshot_times.clear();
         self.ghosts.clear();
@@ -629,13 +633,20 @@ impl GameClient {
 
         self.fire_cooldown = (self.fire_cooldown - dt).max(0.0);
 
+        let alive = self.local_health > 0;
+        if !alive {
+            movement = Vec2::ZERO;
+            self.pending_fire = false;
+            fire_held = false;
+        }
+
         if self.is_connected() {
             self.input_accum += dt;
             if self.input_accum >= INPUT_INTERVAL {
                 let step_dt = self.input_accum.min(0.05);
                 self.input_accum = 0.0;
 
-                let mut fire = self.pending_fire;
+                let mut fire = self.pending_fire && alive;
                 self.pending_fire = false;
                 if fire_held && self.fire_cooldown <= 0.0 {
                     fire = true;
@@ -790,17 +801,26 @@ impl GameClient {
         }
 
         let before = self.predictor.predicted_position;
+        let was_alive = self.local_health > 0;
         self.predictor.reconcile(&snapshot);
+
+        if let Some(local_id) = self.predictor.local_id {
+            if let Some(entity) = snapshot.find_entity(local_id) {
+                if was_alive && entity.health == 0 {
+                    self.respawn_until_ms = now_ms + PLAYER_RESPAWN_DELAY_MS;
+                    self.pending_fire = false;
+                    self.predictor.reset_prediction(entity.position);
+                } else if entity.health > 0 {
+                    self.respawn_until_ms = 0;
+                }
+                self.local_health = entity.health;
+            }
+        }
+
         let delta = (before - self.predictor.predicted_position).length();
         if delta > 0.02 {
             self.snap_until_ms = now_ms + 180;
             self.snap_delta = delta;
-        }
-
-        if let Some(local_id) = self.predictor.local_id {
-            if let Some(entity) = snapshot.find_entity(local_id) {
-                self.local_health = entity.health;
-            }
         }
 
         for entity in &snapshot.entities {
@@ -964,9 +984,8 @@ impl GameClient {
         }
     }
 
-    fn draw_entities(&self, _now_ms: u64) {
-        let render_now = (unix_time_ms() as i64
-            + self.server_time_offset_ms
+    fn draw_entities(&self, now_ms: u64) {
+        let render_now = (now_ms as i64 + self.server_time_offset_ms
             - i64::from(self.effective_rtt_ms() / 2))
             .max(0) as u64;
         let positions = self.interpolator.interpolated_positions(render_now);
@@ -1038,30 +1057,60 @@ impl GameClient {
 
         // Local player drawn from predicted state.
         let local = world_to_screen(self.predictor.predicted_position);
-        if unix_time_ms() < self.snap_until_ms {
+        let local_alive = self.local_health > 0;
+        if now_ms < self.snap_until_ms {
             draw_circle_lines(local.x, local.y, radius_px + 6.0, 2.0, COL_GOLD);
         }
-        draw_circle(local.x, local.y, radius_px, COL_LOCAL);
+        let local_color = if local_alive {
+            COL_LOCAL
+        } else {
+            rgba(82, 82, 91, 150)
+        };
+        draw_circle(local.x, local.y, radius_px, local_color);
         draw_circle_lines(local.x, local.y, radius_px, 2.0, COL_PANEL);
 
-        let aim_dir = vec2(self.aim_angle.cos(), -self.aim_angle.sin());
-        draw_line(
-            local.x,
-            local.y,
-            local.x + aim_dir.x * 70.0,
-            local.y + aim_dir.y * 70.0,
-            2.0,
-            rgba(212, 175, 55, 190),
-        );
-
-        if self.local_health == 0 {
-            let dim = measure_text("ELIMINATED", Some(&self.font), 18, 1.0);
+        if local_alive {
+            let aim_dir = vec2(self.aim_angle.cos(), -self.aim_angle.sin());
+            draw_line(
+                local.x,
+                local.y,
+                local.x + aim_dir.x * 70.0,
+                local.y + aim_dir.y * 70.0,
+                2.0,
+                rgba(212, 175, 55, 190),
+            );
+        } else {
+            draw_line(
+                local.x - radius_px,
+                local.y - radius_px,
+                local.x + radius_px,
+                local.y + radius_px,
+                2.0,
+                COL_MUTED,
+            );
+            draw_line(
+                local.x + radius_px,
+                local.y - radius_px,
+                local.x - radius_px,
+                local.y + radius_px,
+                2.0,
+                COL_MUTED,
+            );
+            let label = if self.respawn_until_ms > now_ms {
+                format!(
+                    "RESPAWNING {:.1}s",
+                    (self.respawn_until_ms - now_ms) as f32 / 1000.0
+                )
+            } else {
+                "RESPAWNING...".to_owned()
+            };
+            let dim = measure_text(&label, Some(&self.font), 15, 1.0);
             self.draw_text_at(
-                "ELIMINATED",
+                &label,
                 local.x - dim.width / 2.0,
-                local.y - radius_px - 20.0,
-                18.0,
-                COL_ENEMY,
+                local.y - radius_px - 18.0,
+                15.0,
+                COL_GOLD,
             );
         }
     }

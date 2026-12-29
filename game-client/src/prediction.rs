@@ -95,6 +95,13 @@ impl PredictionEngine {
         packet
     }
 
+    /// Snap to an authoritative position and drop pending inputs, e.g. when
+    /// the local player dies and queued pre-death inputs will be ignored.
+    pub fn reset_prediction(&mut self, position: Vec2) {
+        self.predicted_position = position;
+        self.history.clear();
+    }
+
     pub fn reconcile(&mut self, snapshot: &StateSnapshot) {
         // Learn our entity ID from the first authoritative snapshot.
         if snapshot.assigned_id != 0 {
@@ -269,6 +276,17 @@ mod tests {
         let packet = engine.apply_input(Vec2::ZERO, false, 0.0, 0.1);
         assert_eq!(packet.sequence, 0);
         assert_eq!(engine.history.front().unwrap().packet.sequence, 0);
+    }
+
+    #[test]
+    fn reset_prediction_clears_pending_inputs() {
+        let mut engine = PredictionEngine::new();
+        engine.local_id = Some(1);
+        engine.apply_input(Vec2::new(1.0, 0.0), true, 0.0, 0.1);
+        engine.reset_prediction(Vec2::new(2.0, 3.0));
+
+        assert_eq!(engine.history.len(), 0);
+        assert_vec_approx(engine.predicted_position, Vec2::new(2.0, 3.0));
     }
 
     #[test]

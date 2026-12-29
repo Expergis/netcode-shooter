@@ -35,6 +35,7 @@ pub const SHOT_DAMAGE: u8 = 25;
 pub const BOT_COUNT: usize = 5;
 const BOT_ID_BASE: u32 = 1001;
 const BOT_RESPAWN_DELAY: f32 = 2.0;
+pub const PLAYER_RESPAWN_DELAY: f32 = 2.0;
 const TELEMETRY_INTERVAL_TICKS: u64 = 32;
 const COMMAND_CHANNEL_CAPACITY: usize = 2_048;
 const EMPTY_ROOM_GRACE: Duration = Duration::from_secs(10);
@@ -328,23 +329,49 @@ struct RoomClient {
     movement: Vec2,
     rotation: f32,
     health: u8,
+    respawn_timer: f32,
     pending_fire: Option<PendingFire>,
 }
 
 impl RoomClient {
-    fn new(player_id: u32, transport: Arc<WsClientTransport>) -> Self {
+    fn spawn_position(player_id: u32) -> Vec2 {
         let angle = (player_id.saturating_sub(1) as f32) * std::f32::consts::TAU / 8.0;
-        let position = Vec2::new(angle.cos(), angle.sin()) * SPAWN_RADIUS;
+        Vec2::new(angle.cos(), angle.sin()) * SPAWN_RADIUS
+    }
+
+    fn new(player_id: u32, transport: Arc<WsClientTransport>) -> Self {
         Self {
             player_id,
             transport,
             last_seq: 0,
-            position,
+            position: Self::spawn_position(player_id),
             movement: Vec2::ZERO,
             rotation: 0.0,
             health: MAX_HEALTH,
+            respawn_timer: 0.0,
             pending_fire: None,
         }
+    }
+
+    fn update(&mut self, dt: f32) {
+        if self.health == 0 {
+            self.movement = Vec2::ZERO;
+            self.pending_fire = None;
+            self.respawn_timer -= dt;
+            if self.respawn_timer <= 0.0 {
+                self.position = Self::spawn_position(self.player_id);
+                self.movement = Vec2::ZERO;
+                self.rotation = 0.0;
+                self.health = MAX_HEALTH;
+                self.respawn_timer = 0.0;
+                self.pending_fire = None;
+            }
+            return;
+        }
+
+        let half = Vec2::splat(ARENA_HALF_SIZE);
+        self.position += self.movement * PLAYER_SPEED * dt;
+        self.position = self.position.clamp(-half, half);
     }
 
     fn to_entity_state(&self) -> EntityState {
@@ -489,6 +516,13 @@ impl Room {
                     continue;
                 }
                 client.last_seq = packet.sequence;
+                if client.health == 0 {
+                    // Dead players still acknowledge sequence numbers so the
+                    // client can reconcile, but their inputs have no effect.
+                    client.movement = Vec2::ZERO;
+                    client.pending_fire = None;
+                    continue;
+                }
                 client.movement = packet.movement.clamp_length_max(1.0);
                 client.rotation = packet.aim_angle;
                 if packet.fire {
@@ -505,7 +539,14 @@ impl Room {
     fn apply_damage(&mut self, victim_id: u32, damage: u8) {
         for client in self.clients.values_mut() {
             if client.player_id == victim_id {
-                client.health = client.health.saturating_sub(damage);
+                if client.health > 0 {
+                    client.health = client.health.saturating_sub(damage);
+                    if client.health == 0 {
+                        client.respawn_timer = PLAYER_RESPAWN_DELAY;
+                        client.movement = Vec2::ZERO;
+                        client.pending_fire = None;
+                    }
+                }
                 return;
             }
         }
@@ -543,10 +584,8 @@ impl Room {
         self.tick_jitter_us = tick_jitter_us;
         self.handle_inbound_inputs();
 
-        let half = Vec2::splat(ARENA_HALF_SIZE);
         for client in self.clients.values_mut() {
-            client.position += client.movement * PLAYER_SPEED * dt;
-            client.position = client.position.clamp(-half, half);
+            client.update(dt);
         }
 
         self.tick += 1;
@@ -574,6 +613,10 @@ impl Room {
         // Phase A: collect pending shots so the mutable client borrow ends.
         let mut shots = Vec::new();
         for client in self.clients.values_mut() {
+            if client.health == 0 {
+                client.pending_fire = None;
+                continue;
+            }
             if let Some(fire) = client.pending_fire.take() {
                 let dir = Vec2::new(fire.aim_angle.cos(), fire.aim_angle.sin());
                 let origin = client.position + dir * (PLAYER_RADIUS + 0.01);
@@ -1012,6 +1055,75 @@ mod tests {
 
         room.tick_once(1_000, 0, 0.1);
         assert_eq!(room.bots[0].health, MAX_HEALTH);
+    }
+
+    #[test]
+    fn dead_player_cannot_move_or_shoot_until_respawn() {
+        let (mut room, metrics) = make_room();
+        room.bots.clear();
+        let (t1, mut rx1, id1) = client(&metrics);
+        let (t2, mut rx2, id2) = client(&metrics);
+        room.join(id1, t1.clone()).unwrap();
+        room.join(id2, t2.clone()).unwrap();
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        room.clients.get_mut(&id1).unwrap().position = Vec2::new(-2.0, 0.0);
+        room.clients.get_mut(&id2).unwrap().position = Vec2::new(2.0, 0.0);
+        room.tick_once(1_000, 0, TICK_RATE.dt());
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        // Kill player 2 with one shot.
+        room.clients.get_mut(&id2).unwrap().health = SHOT_DAMAGE;
+        feed(&t1, &input(1, true, 0.0, 1_000));
+        room.tick_once(1_001, 0, TICK_RATE.dt());
+        assert_eq!(room.clients.get(&id2).unwrap().health, 0);
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        // While dead, player 2's move + fire input is acknowledged but ignored.
+        let p2_dead_input = ClientMessage::Input(game_common::InputPacket {
+            sequence: 1,
+            timestamp_ms: 1_002,
+            render_time_ms: 1_002,
+            movement: Vec2::new(0.0, 1.0),
+            fire: true,
+            aim_angle: std::f32::consts::PI,
+        });
+        feed(&t2, &p2_dead_input);
+        let before_dead_pos = room.clients.get(&id2).unwrap().position;
+        room.tick_once(1_002, 0, TICK_RATE.dt());
+        let p2 = room.clients.get(&id2).unwrap();
+        assert_eq!(p2.health, 0);
+        assert_vec_approx(p2.position, before_dead_pos);
+        assert_eq!(room.clients.get(&id1).unwrap().health, MAX_HEALTH);
+        assert_eq!(p2.last_seq, 1);
+        let _ = drain(&mut rx1);
+        let _ = drain(&mut rx2);
+
+        // Respawn restores full health at the spawn point after the delay.
+        room.tick_once(1_003, 0, PLAYER_RESPAWN_DELAY + 0.01);
+        let p2 = room.clients.get(&id2).unwrap();
+        assert_eq!(p2.health, MAX_HEALTH);
+        assert_vec_approx(p2.position, RoomClient::spawn_position(2));
+
+        // After respawning, the same player can move and shoot again.
+        room.clients.get_mut(&id1).unwrap().position = Vec2::new(-2.0, 0.0);
+        room.clients.get_mut(&id2).unwrap().position = Vec2::new(2.0, 0.0);
+        room.tick_once(1_004, 0, TICK_RATE.dt());
+        let p2_alive_input = ClientMessage::Input(game_common::InputPacket {
+            sequence: 2,
+            timestamp_ms: 1_005,
+            render_time_ms: 1_004,
+            movement: Vec2::new(0.0, 1.0),
+            fire: true,
+            aim_angle: std::f32::consts::PI,
+        });
+        feed(&t2, &p2_alive_input);
+        room.tick_once(1_005, 0, TICK_RATE.dt());
+        assert_eq!(room.clients.get(&id1).unwrap().health, MAX_HEALTH - SHOT_DAMAGE);
+        assert!(room.clients.get(&id2).unwrap().position.y > 0.0);
     }
 
     #[test]
